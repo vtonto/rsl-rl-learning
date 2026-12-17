@@ -1,0 +1,132 @@
+"""Adapt flat continuous-action Gymnasium tasks to RSL-RL's VecEnv.
+
+The physics runs in Gymnasium; PPO and the neural networks remain in RSL-RL.
+"""
+from __future__ import annotations
+
+import gymnasium as gym
+import numpy as np
+import torch
+from gymnasium.vector import AutoresetMode, SyncVectorEnv
+from rsl_rl.env import VecEnv
+from tensordict import TensorDict
+
+
+class GymnasiumVecEnvWrapper(VecEnv):
+    """CPU vector environment with independent, same-step episode resets."""
+
+    def __init__(
+        self,
+        env_id: str,
+        num_envs: int,
+        seed: int = 0,
+        max_episode_steps: int | None = None,
+        render_mode: str | None = None,
+    ) -> None:
+        if num_envs < 1:
+            raise ValueError("num_envs must be positive")
+        if render_mode == "human" and num_envs != 1:
+            raise ValueError("Use one environment for human rendering.")
+        kwargs = {}
+        if max_episode_steps is not None:
+            if max_episode_steps < 1:
+                raise ValueError("max_episode_steps must be positive")
+            kwargs["max_episode_steps"] = max_episode_steps
+        if render_mode is not None:
+            kwargs["render_mode"] = render_mode
+
+        # SyncVectorEnv manages N independent environments behind one API.
+        # SAME_STEP resets a finished environment before returning its new obs.
+        self.env = SyncVectorEnv(
+            [lambda: gym.make(env_id, **kwargs) for _ in range(num_envs)],
+            copy=True,
+            autoreset_mode=AutoresetMode.SAME_STEP,
+        )
+        try:
+            obs_space = self.env.single_observation_space
+            act_space = self.env.single_action_space
+            if not isinstance(obs_space, gym.spaces.Box) or len(obs_space.shape) != 1:
+                raise ValueError("Only flat Box observations are supported.")
+            if not isinstance(act_space, gym.spaces.Box) or len(act_space.shape) != 1:
+                raise ValueError("Only flat continuous Box actions are supported.")
+            limit = self.env.envs[0].spec.max_episode_steps
+            if limit is None:
+                raise ValueError("The task must have a finite TimeLimit.")
+
+            self.num_envs = num_envs
+            self.num_actions = act_space.shape[0]
+            self.max_episode_length = int(limit)
+            self.device = "cpu"
+            self.cfg = {
+                "env_id": env_id,
+                "num_envs": num_envs,
+                "seed": seed,
+                "max_episode_steps": self.max_episode_length,
+            }
+            self.episode_length_buf = torch.zeros(num_envs, dtype=torch.long)
+
+            # RSL-RL expects the environment to be ready before Runner creation.
+            obs, _ = self.env.reset(seed=seed)
+            self._obs = self._to_obs(obs)
+        except Exception:
+            self.env.close()
+            raise
+
+    def _to_obs(self, obs: np.ndarray) -> TensorDict:
+        # torch.tensor copies numpy data; subsequent env.step() cannot overwrite
+        # observations that PPO still holds in its temporary Transition.
+        return TensorDict(
+            {"policy": torch.tensor(obs, dtype=torch.float32)},
+            batch_size=[self.num_envs],
+            device=self.device,
+        )
+
+    def get_observations(self) -> TensorDict:
+        return self._obs
+
+    def step(
+        self, actions: torch.Tensor
+    ) -> tuple[TensorDict, torch.Tensor, torch.Tensor, dict]:
+        expected = (self.num_envs, self.num_actions)
+        if tuple(actions.shape) != expected:
+            raise ValueError(f"Expected action shape {expected}, got {tuple(actions.shape)}")
+        if not torch.isfinite(actions).all():
+            raise ValueError("Actions contain NaN or Inf.")
+
+        # The rollout stores the original Gaussian sample. Clipping here is
+        # part of the environment's action mapping, and does not mutate it.
+        space = self.env.single_action_space
+        a = actions.detach().cpu().numpy()
+        applied_actions = np.clip(a, space.low, space.high).astype(space.dtype, copy=False)
+        obs, rewards, terminated, truncated, infos = self.env.step(applied_actions)
+
+        terminated = np.asarray(terminated, dtype=bool)
+        truncated = np.asarray(truncated, dtype=bool)
+        done = terminated | truncated
+
+        self.episode_length_buf += 1
+        self.episode_length_buf[torch.tensor(done)] = 0
+        self._obs = self._to_obs(obs)
+
+        extras = {
+            "time_outs": torch.tensor(truncated & ~terminated),
+            "terminated": torch.tensor(terminated),
+            "truncated": torch.tensor(truncated),
+        }
+        if done.any():
+            # Gymnasium returns the reset observation on a done step. Preserve
+            # the true final observation separately for inspection/debugging.
+            final_obs = np.array(obs, copy=True)
+            for i in np.flatnonzero(done):
+                final_obs[i] = infos["final_obs"][i]
+            extras["final_obs"] = self._to_obs(final_obs)
+
+        return (
+            self._obs,
+            torch.tensor(rewards, dtype=torch.float32),
+            torch.tensor(done, dtype=torch.bool),
+            extras,
+        )
+
+    def close(self) -> None:
+        self.env.close()

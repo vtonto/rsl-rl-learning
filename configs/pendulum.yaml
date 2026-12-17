@@ -1,0 +1,49 @@
+# Small CPU baseline. Hyperparameters are starting points, not tuned results.
+environment:
+  env_id: Pendulum-v1
+  num_envs: 16
+  seed: 42
+  max_episode_steps: 200
+
+training:
+  iterations: 300
+  torch_threads: 1
+
+runner:
+  num_steps_per_env: 64
+  save_interval: 50
+  logger: tensorboard
+  obs_groups:
+    actor: [policy]
+    critic: [policy]
+  actor:
+    class_name: MLPModel
+    hidden_dims: [64, 64]
+    activation: elu
+    obs_normalization: true
+    distribution_cfg:
+      class_name: GaussianDistribution
+      init_std: 0.8
+      std_type: log
+      learn_std: true
+  critic:
+    class_name: MLPModel
+    hidden_dims: [64, 64]
+    activation: elu
+    obs_normalization: true
+  algorithm:
+    class_name: PPO
+    num_learning_epochs: 5
+    num_mini_batches: 4
+    clip_param: 0.2
+    gamma: 0.99
+    lam: 0.95
+    value_loss_coef: 1.0
+    entropy_coef: 0.001
+    learning_rate: 0.0003
+    max_grad_norm: 1.0
+    use_clipped_value_loss: true
+    schedule: adaptive
+    desired_kl: 0.01
+    normalize_advantage_per_mini_batch: false
+    use_mixed_precision: false
