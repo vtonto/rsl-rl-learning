@@ -17,6 +17,28 @@ from tensordict import TensorDict
 from .walker2d_metrics import Walker2dContactInfo, Walker2dWalkConfig, walker2d_metrics
 
 
+def configure_walker2d_tracking_camera(env: gym.Env) -> None:
+    """Set the human viewer's initial camera before its first reset/render.
+
+    Gymnasium's Walker2d default config has trackbodyid but its human viewer
+    starts in FREE mode. The tracking camera follows the torso and still
+    permits mouse zoom/rotation. Resolve the body by name, not by index.
+    """
+    import mujoco
+
+    renderer = env.unwrapped.mujoco_renderer
+    config = dict(renderer.default_cam_config or {})
+    config.update(
+        type=mujoco.mjtCamera.mjCAMERA_TRACKING,
+        trackbodyid=env.unwrapped.model.body("torso").id,
+        fixedcamid=-1,
+        distance=3.5,
+        azimuth=90.0,
+        elevation=-10.0,
+    )
+    renderer.default_cam_config = config
+
+
 class GymnasiumVecEnvWrapper(VecEnv):
     """CPU vector environment with independent, same-step episode resets."""
 
@@ -63,6 +85,8 @@ class GymnasiumVecEnvWrapper(VecEnv):
 
         def make_env():
             env = gym.make(env_id, **kwargs)
+            if self._walker2d_metrics and render_mode == "human":
+                configure_walker2d_tracking_camera(env)
             return Walker2dContactInfo(env, vertical_velocity_weight, self.walk) if self._walker2d_metrics else env
 
         # SyncVectorEnv manages N independent environments behind one API.

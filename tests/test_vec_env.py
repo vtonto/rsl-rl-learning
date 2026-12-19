@@ -277,3 +277,38 @@ def test_observations_can_stay_constant_during_ablation():
         torch.testing.assert_close(obs["policy"][:, 18:24], torch.full((1, 6), 0.5))
     finally:
         env.close()
+
+
+def test_walker2d_tracking_camera_follows_torso_without_display():
+    from types import SimpleNamespace
+    import mujoco
+    from envs.gymnasium_vec_env import configure_walker2d_tracking_camera
+
+    # Do not open a GUI in the test environment. Use real MuJoCo scene updates
+    # to verify that the same camera configuration tracks the body.
+    env = gym.make("Walker2d-v5")
+    try:
+        env.reset(seed=42)
+        configure_walker2d_tracking_camera(env)
+        unwrapped = env.unwrapped
+        model, data = unwrapped.model, unwrapped.data
+        cam = mujoco.MjvCamera()
+        mujoco.mjv_defaultCamera(cam)
+        renderer = unwrapped.mujoco_renderer
+        renderer.viewer = SimpleNamespace(cam=cam)
+        renderer._set_cam_config()
+        assert cam.type == mujoco.mjtCamera.mjCAMERA_TRACKING
+        assert cam.trackbodyid == model.body("torso").id
+
+        scene = mujoco.MjvScene(model, maxgeom=1000)
+        opt = mujoco.MjvOption()
+        for _ in range(100):
+            mujoco.mjv_updateScene(model, data, opt, None, cam, mujoco.mjtCatBit.mjCAT_ALL, scene)
+        initial_x = float(cam.lookat[0])
+        data.qpos[0] += 10
+        mujoco.mj_forward(model, data)
+        for _ in range(100):
+            mujoco.mjv_updateScene(model, data, opt, None, cam, mujoco.mjtCatBit.mjCAT_ALL, scene)
+        assert cam.lookat[0] - initial_x == pytest.approx(10, abs=0.05)
+    finally:
+        env.close()

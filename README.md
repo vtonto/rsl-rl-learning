@@ -57,6 +57,8 @@ python play.py --checkpoint logs/pendulum-smoke/last.pt --episodes 3
 
 这个脚本使用独立的新环境，加载 Actor 和训练好的 Observation Normalizer，默认用高斯均值输出确定性动作，统计未修正的环境 Reward 和实际 Episode Length。
 
+Walker2d 的 `--render` 默认使用跟随躯干的 MuJoCo tracking camera，不影响训练或评估结果。鼠标可调整视角和缩放；如果手动按 Tab 切换视角，可切到模型自带的 `track` 相机。
+
 你可以加上 `--render` 观看倒立摆。无显示设备时请省略这个选项。macOS 上如果 MuJoCo 人工渲染需要主线程环境，可尝试使用 MuJoCo 安装提供的 `mjpython`，先确保它属于当前虚拟环境。
 
 ### Step 4 — 正式训练 Pendulum
