@@ -47,6 +47,10 @@ def main() -> None:
     parser.add_argument("--iterations", type=int, help="Additional iterations when resuming")
     parser.add_argument("--steps-per-env", type=int)
     parser.add_argument("--seed", type=int)
+    parser.add_argument("--forward-reward-weight", type=float, help="Walker2d forward reward weight")
+    parser.add_argument("--healthy-reward", type=float, help="Walker2d healthy-step reward")
+    parser.add_argument("--ctrl-cost-weight", type=float, help="Walker2d squared-action penalty weight")
+    parser.add_argument("--vertical-velocity-weight", type=float, help="Walker2d squared vertical-speed penalty weight")
     parser.add_argument("--run-dir", type=Path, help="New directory for checkpoints and logs")
     parser.add_argument("--resume", type=Path, help="Trusted last.pt or model_*.pt from this project")
     args = parser.parse_args()
@@ -65,6 +69,12 @@ def main() -> None:
         cfg["runner"]["num_steps_per_env"] = args.steps_per_env
     if args.seed is not None:
         cfg["environment"]["seed"] = args.seed
+
+    # CLI overrides take precedence over YAML and are saved to config.yaml.
+    for key in ("forward_reward_weight", "healthy_reward", "ctrl_cost_weight", "vertical_velocity_weight"):
+        value = getattr(args, key)
+        if value is not None:
+            cfg["environment"][key] = value
 
     task_name = cfg["environment"]["env_id"]
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")

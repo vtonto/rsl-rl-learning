@@ -8,10 +8,11 @@ import torch
 
 
 class Walker2dContactInfo(gym.Wrapper):
-    """Add foot-ground contact and vertical speed to the single-env info."""
+    """Collect step metrics and optionally add a vertical-velocity penalty."""
 
-    def __init__(self, env: gym.Env):
+    def __init__(self, env: gym.Env, vertical_velocity_weight: float = 0.0):
         super().__init__(env)
+        self.vertical_velocity_weight = vertical_velocity_weight
         model = env.unwrapped.model
         self.floor_id = model.geom("floor").id
         self.foot_ids = {model.geom("foot_geom").id, model.geom("foot_left_geom").id}
@@ -28,10 +29,16 @@ class Walker2dContactInfo(gym.Wrapper):
             ):
                 foot_contact = True
                 break
+        vertical_velocity = float(data.qvel[1])
+        vertical_reward = -self.vertical_velocity_weight * vertical_velocity ** 2
+        # Do not change the original reward at all when the option is disabled.
+        if self.vertical_velocity_weight:
+            reward += vertical_reward
         info = dict(
             info,
+            reward_vertical=vertical_reward,
             no_foot_contact=float(not foot_contact),
-            abs_vertical_velocity=abs(float(data.qvel[1])),
+            abs_vertical_velocity=abs(vertical_velocity),
         )
         return obs, reward, terminated, truncated, info
 
@@ -64,6 +71,7 @@ def walker2d_metrics(
         "forward": torch.from_numpy(step_info(infos, "reward_forward", done)),
         "survive": torch.from_numpy(step_info(infos, "reward_survive", done)),
         "ctrl": torch.from_numpy(step_info(infos, "reward_ctrl", done)),
+        "vertical": torch.from_numpy(step_info(infos, "reward_vertical", done)),
     }
     # Each entry represents the fraction of this env's action dimensions
     # at a bound after clipping, not a fraction of environments.
@@ -72,6 +80,7 @@ def walker2d_metrics(
         "Reward/forward": reward_components["forward"],
         "Reward/survive": reward_components["survive"],
         "Reward/ctrl": reward_components["ctrl"],
+        "Reward/vertical": reward_components["vertical"],
         "Reward/total": torch.tensor(rewards, dtype=torch.float32),
         "Motion/forward_velocity": torch.from_numpy(step_info(infos, "x_velocity", done)),
         "Motion/abs_vertical_velocity": torch.from_numpy(step_info(infos, "abs_vertical_velocity", done)),

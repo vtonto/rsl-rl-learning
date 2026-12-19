@@ -115,8 +115,9 @@ tensorboard --logdir logs
 | Reward/forward | 当前 rollout 每步平均前进奖励（默认等于 x 方向速度） |
 | Reward/survive | 当前 rollout 每步平均存活奖励 |
 | Reward/ctrl | 当前 rollout 每步平均控制惩罚（负数） |
-| Reward/total | 当前 rollout 所有环境、所有步的平均原始奖励，等于上述三项之和 |
-| EpisodeReward/forward、survive、ctrl | 最近 100 个已结束 Episode（不足 100 则用已有记录）的分项累计奖励平均，三项相加等于 Training/mean_reward |
+| Reward/vertical | 自定义竖直速度平方惩罚，默认关闭（为 0） |
+| Reward/total | 当前 rollout 所有环境、所有步的平均环境奖励，等于上述四项之和 |
+| EpisodeReward/forward、survive、ctrl、vertical | 最近 100 个已结束 Episode（不足 100 则用已有记录）的分项累计奖励平均，四项相加等于 Training/mean_reward |
 | Motion/forward_velocity | 当前 rollout 平均水平前进速度（m/s） |
 | Motion/abs_vertical_velocity | 当前 rollout 平均竖直速度绝对值（m/s），帮助观察上下跳动 |
 | Motion/no_foot_contact_fraction | 当前 rollout 无任意足部与地面接触的环境步比例（0–1）；不等同于严格腾空，因为可能有其他身体部位触地 |
@@ -125,9 +126,9 @@ tensorboard --logdir logs
 | Optimizer/kl_mean | 当前 PPO update 中 adaptive scheduler 实际计算的各 mini-batch KL 均值的平均 |
 | Optimizer/kl_max_minibatch | 当前 PPO update 中最大的 mini-batch 平均 KL（不是单样本最大值） |
 
-例如，默认 16 个环境 × 64 步，每个 Reward 指标在每轮对 1024 个 transition 求平均。EpisodeReward 则按完整回合累计，统计窗口不同；它与 Training/mean_reward 的关系应在关闭 TensorBoard smoothing 时核对。奖励均来自 Gymnasium 的原始环境 reward，不含 PPO 的 timeout bootstrap 修正。脚部接触信息在 same-step reset 前采集，避免将下一回合初始状态误记为上一回合终止状态。
+例如，默认 16 个环境 × 64 步，每个 Reward 指标在每轮对 1024 个 transition 求平均。EpisodeReward 则按完整回合累计，统计窗口不同；它与 Training/mean_reward 的关系应在关闭 TensorBoard smoothing 时核对。奖励包含 Gymnasium 原生分项与可选垂直速度惩罚，不含 PPO 的 timeout bootstrap 修正。脚部接触信息在 same-step reset 前采集，避免将下一回合初始状态误记为上一回合终止状态。
 
-新增记录不改变训练奖励、PPO 损失、动作采样、优化器或默认超参数。默认 adaptive 调度记录实际 KL；fixed 调度不计算这个 KL，因此对应两张图不出现。使用旧自定义 Walker2d YAML 或按旧 checkpoint 的配置恢复训练时，如需完整诊断，复制默认配置中的 `runner.actor.class_name: diagnostics.ObservedMLPModel` 和 `runner.algorithm.class_name: diagnostics.ObservedPPO`（仅替换原本使用 MLPModel/PPO 的配置，其他参数保留）。模型参数结构不变。历史 TensorBoard events 不会补出过去未采集的指标。
+默认设置下新增记录不改变训练奖励、PPO 损失、动作采样、优化器或默认超参数。默认 adaptive 调度记录实际 KL；fixed 调度不计算这个 KL，因此对应两张图不出现。使用旧自定义 Walker2d YAML 或按旧 checkpoint 的配置恢复训练时，如需完整诊断，复制默认配置中的 `runner.actor.class_name: diagnostics.ObservedMLPModel` 和 `runner.algorithm.class_name: diagnostics.ObservedPPO`（仅替换原本使用 MLPModel/PPO 的配置，其他参数保留）。模型参数结构不变。历史 TensorBoard events 不会补出过去未采集的指标。
 
 建议先运行短实验确认指标出现，再运行 2000 轮基线：
 
@@ -137,6 +138,35 @@ python train.py --task walker2d --iterations 2000 --run-dir logs/walker2d-adapti
 ```
 
 观察 mean_reward 是否主要由存活时间增长推动，还是每步 forward reward 也在提高；结合竖直速度和足地接触比例分析跳跃步态；结合 KL、学习率和动作饱和比例判断更新幅度与控制输出。指标无法独立证明步态自然或策略收敛，仍需实际渲染及独立评估。
+
+#### Walker2d 奖励参数实验
+
+可直接通过命令行修改奖励权重，或复制 `configs/walker2d.yaml`，编辑其中的 `environment` 段。命令行优先于 YAML，最终使用的全部配置会保存在运行目录的 config.yaml 中；play.py 默认读取该文件。
+
+| YAML (`environment`) | CLI | 默认值 | 含义 |
+|---|---|---:|---|
+| forward_reward_weight | --forward-reward-weight | 1.0 | 水平前进速度奖励权重 |
+| healthy_reward | --healthy-reward | 1.0 | 健康状态每步奖励 |
+| ctrl_cost_weight | --ctrl-cost-weight | 0.001 | 限幅后动作平方和的惩罚权重 |
+| vertical_velocity_weight | --vertical-velocity-weight | 0.0 | 附加的竖直速度平方惩罚权重 |
+
+前三项由 Gymnasium 原生 Walker2d 处理；第四项由项目 wrapper 在 reset 前使用实际竖直速度计算 `-weight * v_z**2`，默认关闭，不改变原始基线。新指标 Reward/vertical 和 EpisodeReward/vertical 分别记录每步及回合累计惩罚。
+
+```bash
+# 控制惩罚实验：从头训练，其他参数保持基线不变
+python train.py --task walker2d --iterations 2000 --ctrl-cost-weight 0.01 --run-dir logs/walker2d-ctrl-0.01
+python train.py --task walker2d --iterations 2000 --ctrl-cost-weight 0.05 --run-dir logs/walker2d-ctrl-0.05
+python train.py --task walker2d --iterations 2000 --ctrl-cost-weight 0.1 --run-dir logs/walker2d-ctrl-0.1
+
+# 查看 0.05 实验的确定性策略
+python play.py --checkpoint logs/walker2d-ctrl-0.05/last.pt --episodes 10
+python play.py --checkpoint logs/walker2d-ctrl-0.05/last.pt --episodes 3 --render
+
+# 控制惩罚选定后，再单独增加竖直速度惩罚（示例，非已验证最优值）
+python train.py --task walker2d --iterations 2000 --ctrl-cost-weight 0.05 --vertical-velocity-weight 0.1 --run-dir logs/walker2d-ctrl-0.05-vz-0.1
+```
+
+实验应固定训练轮数、环境数量、随机种子和 PPO 参数。改变奖励权重后不能直接以不同定义的总 reward 排名；重点比较实际前进速度、存活时间、动作饱和比例、竖直速度、足地接触比例和渲染步态。不要用 resume 跑上述从头训练的对照实验。
 
 Smoke test 可能没有完整 Episode，此时奖励和 Episode Length 的日志可能还未出现。
 
@@ -190,7 +220,7 @@ python -m pytest -v
 
 在 Linux + CPU、Python 3.12、PyTorch 2.16.0+cpu、RSL-RL 6.1.0、Gymnasium 1.2.3 环境中：
 
-- 初版 9 项 pytest 全部通过，依赖检查通过；新增 Walker2d 诊断后，13 项 pytest 全部通过（包含 adaptive/fixed 两种调度下模型参数完全一致的对照测试）。
+- 初版 9 项 pytest 全部通过，依赖检查通过；新增 Walker2d 诊断后，13 项 pytest 全部通过（包含 adaptive/fixed 两种调度下模型参数完全一致的对照测试）；开放奖励权重后，19 项 pytest 全部通过，另完成 CLI 覆盖权重、配置保存及独立评估的 smoke test。
 - Pendulum 与 Walker2d 各完成两轮 Smoke Test，并成功加载 Checkpoint 独立评估。
 - Pendulum 默认 300 轮训练跑通（307,200 transitions，训练 seed=42）。使用相同评估 seed=1000 各测试 5 个 Episode，Smoke Test 模型平均回报约 -1105.61，正式训练模型平均回报约 -285.10；后者仍有失败回合。因此这只是可用的学习基线，不能据此宣称稳定收敛。
 - Mac 实机运行与 GUI 渲染尚未验证；Walker2d 未做完整收敛训练。

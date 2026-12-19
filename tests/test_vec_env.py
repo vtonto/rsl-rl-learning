@@ -141,3 +141,45 @@ def test_step_info_selects_terminal_and_live_metrics():
         },
     }
     np.testing.assert_array_equal(step_info(infos, "metric", done), [1., 2., 3.])
+
+
+@pytest.mark.parametrize("vertical_weight", [0.0, 0.5])
+def test_walker2d_reward_weights(vertical_weight):
+    settings = dict(forward_reward_weight=0.7, healthy_reward=1.5, ctrl_cost_weight=0.05)
+    wrapper = GymnasiumVecEnvWrapper(
+        "Walker2d-v5", 1, seed=12, max_episode_steps=1,
+        vertical_velocity_weight=vertical_weight, **settings,
+    )
+    # The single environment gives the terminal physics values before reset.
+    single = gym.make("Walker2d-v5", max_episode_steps=1, **settings)
+    try:
+        single.reset(seed=12)
+        action = np.ones(6, dtype=np.float32)
+        _, gym_reward, _, _, gym_info = single.step(action)
+        expected_vertical = -vertical_weight * float(single.unwrapped.data.qvel[1]) ** 2
+        _, rewards, dones, extras = wrapper.step(torch.tensor(action).unsqueeze(0))
+        assert dones.item()
+        parts = extras["reward_components"]
+        assert parts["forward"].item() == pytest.approx(0.7 * gym_info["x_velocity"])
+        assert parts["survive"].item() == pytest.approx(1.5)
+        assert parts["ctrl"].item() == pytest.approx(-0.3)
+        assert parts["vertical"].item() == pytest.approx(expected_vertical)
+        assert rewards.item() == pytest.approx(gym_reward + expected_vertical)
+        torch.testing.assert_close(sum(parts.values()), rewards)
+    finally:
+        wrapper.close()
+        single.close()
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"ctrl_cost_weight": -0.01},
+    {"vertical_velocity_weight": float("nan")},
+])
+def test_invalid_walker2d_reward_weights(kwargs):
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        GymnasiumVecEnvWrapper("Walker2d-v5", 1, **kwargs)
+
+
+def test_pendulum_rejects_walker2d_reward_weights():
+    with pytest.raises(ValueError, match="only supported for Walker2d"):
+        GymnasiumVecEnvWrapper("Pendulum-v1", 1, ctrl_cost_weight=0.05)

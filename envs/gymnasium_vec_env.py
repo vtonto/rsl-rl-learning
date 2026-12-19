@@ -4,6 +4,8 @@ The physics runs in Gymnasium; PPO and the neural networks remain in RSL-RL.
 """
 from __future__ import annotations
 
+import math
+
 import gymnasium as gym
 import numpy as np
 import torch
@@ -24,6 +26,10 @@ class GymnasiumVecEnvWrapper(VecEnv):
         seed: int = 0,
         max_episode_steps: int | None = None,
         render_mode: str | None = None,
+        forward_reward_weight: float | None = None,
+        ctrl_cost_weight: float | None = None,
+        healthy_reward: float | None = None,
+        vertical_velocity_weight: float = 0.0,
     ) -> None:
         if num_envs < 1:
             raise ValueError("num_envs must be positive")
@@ -38,10 +44,23 @@ class GymnasiumVecEnvWrapper(VecEnv):
             kwargs["render_mode"] = render_mode
 
         self._walker2d_metrics = env_id == "Walker2d-v5"
+        reward_overrides = {
+            "forward_reward_weight": forward_reward_weight,
+            "ctrl_cost_weight": ctrl_cost_weight,
+            "healthy_reward": healthy_reward,
+        }
+        reward_overrides = {key: value for key, value in reward_overrides.items() if value is not None}
+        for key, value in {**reward_overrides, "vertical_velocity_weight": vertical_velocity_weight}.items():
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{key} must be finite and non-negative.")
+        if not self._walker2d_metrics and (reward_overrides or vertical_velocity_weight != 0):
+            raise ValueError("Reward weight overrides are only supported for Walker2d-v5.")
+        # Built-in reward weights belong to Gymnasium, not to PPO.
+        kwargs.update(reward_overrides)
 
         def make_env():
             env = gym.make(env_id, **kwargs)
-            return Walker2dContactInfo(env) if self._walker2d_metrics else env
+            return Walker2dContactInfo(env, vertical_velocity_weight) if self._walker2d_metrics else env
 
         # SyncVectorEnv manages N independent environments behind one API.
         # SAME_STEP resets a finished environment before returning its new obs.
@@ -71,6 +90,8 @@ class GymnasiumVecEnvWrapper(VecEnv):
                 "seed": seed,
                 "max_episode_steps": self.max_episode_length,
             }
+            if self._walker2d_metrics:
+                self.cfg.update(reward_overrides, vertical_velocity_weight=vertical_velocity_weight)
             self.episode_length_buf = torch.zeros(num_envs, dtype=torch.long)
 
             # RSL-RL expects the environment to be ready before Runner creation.

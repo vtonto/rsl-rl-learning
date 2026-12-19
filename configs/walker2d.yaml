@@ -4,6 +4,12 @@ environment:
   num_envs: 16
   seed: 42
   max_episode_steps: 1000
+  # Gymnasium reward weights (defaults preserve the original baseline).
+  forward_reward_weight: 1.0
+  healthy_reward: 1.0
+  ctrl_cost_weight: 0.001
+  # Custom penalty: -weight * vertical_velocity**2; zero disables it.
+  vertical_velocity_weight: 0.0
 
 training:
   iterations: 1000

@@ -113,3 +113,30 @@ def test_walker2d_diagnostics(tmp_path, schedule):
         assert left[group].keys() == right[group].keys()
         for key in left[group]:
             torch.testing.assert_close(left[group][key], right[group][key], atol=0, rtol=0)
+
+
+def test_walker2d_reward_shaping_logging_and_play(tmp_path):
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+    from common import load_config
+
+    cfg = task_config("walker2d")
+    cfg["environment"].update(
+        num_envs=2, max_episode_steps=4,
+        ctrl_cost_weight=0.05, vertical_velocity_weight=0.5,
+    )
+    cfg["training"]["iterations"] = 2
+    cfg["runner"]["num_steps_per_env"] = 8
+    cfg["runner"]["algorithm"].update(num_learning_epochs=1, num_mini_batches=2)
+    path = tmp_path / "shaped"
+    checkpoint = train(cfg, path)
+    cfg_path = path / "config.yaml"
+    assert load_config(cfg_path)["environment"]["ctrl_cost_weight"] == 0.05
+    assert load_config(cfg_path)["environment"]["vertical_velocity_weight"] == 0.5
+    events = EventAccumulator(str(path)).Reload()
+    for prefix, total in [("Reward", "Reward/total"), ("EpisodeReward", "Training/mean_reward")]:
+        def values(tag):
+            return [item.value for item in events.Scalars(tag)]
+        terms = [values(f"{prefix}/{key}") for key in ("forward", "survive", "ctrl", "vertical")]
+        assert all(value < 0 for value in terms[-1])
+        assert [sum(row) for row in zip(*terms)] == pytest.approx(values(total), abs=1e-5)
+    assert len(evaluate(checkpoint, cfg_path, episodes=2)) == 2
