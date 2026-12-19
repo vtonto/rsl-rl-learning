@@ -10,6 +10,7 @@ import statistics
 import torch
 from rsl_rl.algorithms import PPO
 from rsl_rl.models import MLPModel
+from rsl_rl.modules.distribution import GaussianDistribution
 
 
 class ObservedMLPModel(MLPModel):
@@ -46,8 +47,27 @@ class ObservedPPO(PPO):
         return step_dict
 
     def update(self):
-        loss_dict, stats_dict = super().update()
         actor = self.get_policy()
+        # Retain views of the sampled rollout. RSL-RL v6.1.0 clear() resets
+        # only the cursor; it does not erase the tensors.
+        observe_final = (isinstance(actor, ObservedMLPModel)
+                         and type(actor.distribution) is GaussianDistribution)
+        if observe_final:
+            obs = self.storage.observations.flatten(0, 1)
+            old = tuple(p.flatten(0, 1) for p in self.storage.distribution_params)
+        loss_dict, stats_dict = super().update()
         if isinstance(actor, ObservedMLPModel):
             stats_dict.update(actor.drain_kl_stats())
+        if observe_final:
+            # Deterministic forward; no sampling, no distribution mutation,
+            # no gradients. Includes normalizer changes at end of update.
+            with torch.inference_mode():
+                mean = actor(obs)
+                dist = actor.distribution
+                if dist.std_type == "scalar":
+                    std = dist.std_param.clamp(*dist.std_range)
+                else:
+                    std = dist.log_std_param.clamp(*dist.log_std_range).exp()
+                kl = dist.kl_divergence(old, (mean, std.expand_as(mean)))
+                stats_dict["Optimizer/kl_final"] = kl.mean().item()
         return loss_dict, stats_dict

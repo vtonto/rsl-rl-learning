@@ -1,0 +1,71 @@
+# Velocity-tracking baseline: fixed 1 m/s, optional rewards disabled except vertical/control.
+environment:
+  env_id: Walker2d-v5
+  num_envs: 16
+  seed: 42
+  max_episode_steps: 1000
+  # Disable linear forward reward in favor of velocity tracking.
+  forward_reward_weight: 0.0
+  healthy_reward: 1.0
+  ctrl_cost_weight: 0.05
+  # Custom penalty: -weight * vertical_velocity**2; zero disables it.
+  vertical_velocity_weight: 0.1
+  # Include history/phase observations even at zero weight for controlled ablations.
+  walk:
+    tracking_reward_weight: 2.0
+    tracking_sigma: 0.7
+    command_speed_range: [1.0, 1.0]
+    command_resample_steps: 0
+    action_rate_weight: 0.0
+    torso_pitch_weight: 0.0
+    torso_angular_velocity_weight: 0.0
+    height_weight: 0.0
+    target_height: 1.2
+    gait_weight: 0.0
+    gait_period: 0.6
+    stance_fraction: 0.6
+    observe_previous_action: true
+    observe_gait_phase: true
+
+training:
+  iterations: 2000
+  torch_threads: 1
+
+runner:
+  num_steps_per_env: 64
+  save_interval: 100
+  logger: tensorboard
+  obs_groups:
+    actor: [policy]
+    critic: [policy]
+  actor:
+    class_name: diagnostics.ObservedMLPModel
+    hidden_dims: [128, 128]
+    activation: elu
+    obs_normalization: true
+    distribution_cfg:
+      class_name: GaussianDistribution
+      init_std: 0.5
+      std_type: log
+      learn_std: true
+  critic:
+    class_name: MLPModel
+    hidden_dims: [128, 128]
+    activation: elu
+    obs_normalization: true
+  algorithm:
+    class_name: diagnostics.ObservedPPO
+    num_learning_epochs: 5
+    num_mini_batches: 4
+    clip_param: 0.2
+    gamma: 0.99
+    lam: 0.95
+    value_loss_coef: 1.0
+    entropy_coef: 0.001
+    learning_rate: 0.0003
+    max_grad_norm: 1.0
+    use_clipped_value_loss: true
+    schedule: adaptive
+    desired_kl: 0.01
+    normalize_advantage_per_mini_batch: false
+    use_mixed_precision: false

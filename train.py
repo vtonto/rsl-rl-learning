@@ -51,6 +51,24 @@ def main() -> None:
     parser.add_argument("--healthy-reward", type=float, help="Walker2d healthy-step reward")
     parser.add_argument("--ctrl-cost-weight", type=float, help="Walker2d squared-action penalty weight")
     parser.add_argument("--vertical-velocity-weight", type=float, help="Walker2d squared vertical-speed penalty weight")
+    parser.add_argument("--tracking-reward-weight", type=float)
+    parser.add_argument("--tracking-sigma", type=float)
+    command = parser.add_mutually_exclusive_group()
+    command.add_argument("--target-speed", type=float, help="Fixed forward velocity command (m/s)")
+    command.add_argument("--speed-range", nargs=2, type=float, metavar=("MIN", "MAX"))
+    parser.add_argument("--command-resample-steps", type=int)
+    parser.add_argument("--action-rate-weight", type=float)
+    parser.add_argument("--torso-pitch-weight", type=float)
+    parser.add_argument("--torso-angular-velocity-weight", type=float)
+    parser.add_argument("--height-weight", type=float)
+    parser.add_argument("--target-height", type=float)
+    parser.add_argument("--gait-weight", type=float)
+    parser.add_argument("--gait-period", type=float)
+    parser.add_argument("--stance-fraction", type=float)
+    parser.add_argument("--learning-rate", type=float)
+    parser.add_argument("--schedule", choices=("fixed", "adaptive"))
+    parser.add_argument("--desired-kl", type=float)
+    parser.add_argument("--entropy-coef", type=float)
     parser.add_argument("--run-dir", type=Path, help="New directory for checkpoints and logs")
     parser.add_argument("--resume", type=Path, help="Trusted last.pt or model_*.pt from this project")
     args = parser.parse_args()
@@ -75,6 +93,24 @@ def main() -> None:
         value = getattr(args, key)
         if value is not None:
             cfg["environment"][key] = value
+
+    walk_keys = ("tracking_reward_weight", "tracking_sigma", "command_resample_steps",
+                 "action_rate_weight", "torso_pitch_weight", "torso_angular_velocity_weight",
+                 "height_weight", "target_height", "gait_weight", "gait_period", "stance_fraction")
+    walk_overrides = {key: getattr(args, key) for key in walk_keys if getattr(args, key) is not None}
+    if args.target_speed is not None:
+        walk_overrides["command_speed_range"] = [args.target_speed, args.target_speed]
+    elif args.speed_range is not None:
+        walk_overrides["command_speed_range"] = args.speed_range
+    if walk_overrides:
+        cfg["environment"].setdefault("walk", {}).update(walk_overrides)
+        if ("command_speed_range" in walk_overrides or "command_resample_steps" in walk_overrides
+                or "tracking_sigma" in walk_overrides) and cfg["environment"]["walk"].get("tracking_reward_weight", 0) <= 0:
+            parser.error("Velocity commands require --tracking-reward-weight > 0.")
+    for key in ("learning_rate", "schedule", "desired_kl", "entropy_coef"):
+        value = getattr(args, key)
+        if value is not None:
+            cfg["runner"]["algorithm"][key] = value
 
     task_name = cfg["environment"]["env_id"]
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")

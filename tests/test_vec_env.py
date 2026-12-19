@@ -183,3 +183,97 @@ def test_invalid_walker2d_reward_weights(kwargs):
 def test_pendulum_rejects_walker2d_reward_weights():
     with pytest.raises(ValueError, match="only supported for Walker2d"):
         GymnasiumVecEnvWrapper("Pendulum-v1", 1, ctrl_cost_weight=0.05)
+
+
+def test_walk_commands_and_history_same_step_reset():
+    env = GymnasiumVecEnvWrapper(
+        "Walker2d-v5", 2, seed=42, max_episode_steps=2, forward_reward_weight=0,
+        walk=dict(tracking_reward_weight=1.0, command_speed_range=[0.5, 1.5],
+                  command_resample_steps=1, action_rate_weight=0.05, gait_weight=0.5),
+    )
+    try:
+        start = env.get_observations()["policy"]
+        assert start.shape == (2, 26)  # 17 + 1 command + 6 action history + 2 phase
+        assert torch.all(start[:, 18:24] == 0)
+        action = torch.full((2, 6), 0.5)
+        obs, rewards, done, extras = env.step(action)
+        assert not done.any()
+        torch.testing.assert_close(extras["log"]["Motion/command_speed"], start[:, 17])
+        assert not torch.equal(obs["policy"][:, 17], start[:, 17])
+        torch.testing.assert_close(obs["policy"][:, 18:24], action)
+        torch.testing.assert_close(extras["reward_components"]["action_rate"], torch.full((2,), -0.075))
+        err = extras["log"]["Motion/forward_velocity"] - start[:, 17]
+        torch.testing.assert_close(extras["reward_components"]["tracking"], torch.exp(-(err / 0.5) ** 2))
+        torch.testing.assert_close(sum(extras["reward_components"].values()), rewards)
+        second, rewards, done, extras = env.step(action)
+        assert done.all()
+        assert torch.all(second["policy"][:, 18:24] == 0)
+        torch.testing.assert_close(extras["final_obs"]["policy"][:, 18:24], action)
+        torch.testing.assert_close(extras["log"]["Motion/command_speed"], obs["policy"][:, 17])
+        torch.testing.assert_close(extras["reward_components"]["action_rate"], torch.zeros(2))
+        torch.testing.assert_close(sum(extras["reward_components"].values()), rewards)
+        logs = extras["log"]
+        torch.testing.assert_close(
+            sum(logs[f"Motion/{key}_contact_fraction"] for key in ("no_foot", "right_only", "left_only", "both")),
+            torch.ones(2),
+        )
+    finally:
+        env.close()
+
+
+def test_all_walk_rewards_match_actual_physics():
+    from envs.walker2d_metrics import Walker2dContactInfo, Walker2dWalkConfig
+
+    cfg = Walker2dWalkConfig(tracking_reward_weight=1, action_rate_weight=0.05,
+                             torso_pitch_weight=0.2, torso_angular_velocity_weight=0.1,
+                             height_weight=0.3, gait_weight=0.4)
+    env = Walker2dContactInfo(gym.make("Walker2d-v5", forward_reward_weight=0),
+                             vertical_velocity_weight=0.1, walk=cfg)
+    try:
+        obs, _ = env.reset(seed=42)
+        assert env.observation_space.contains(obs)
+        action = np.full(6, 0.5, dtype=np.float32)
+        next_obs, total, _, _, info = env.step(action)
+        assert env.observation_space.contains(next_obs)
+        d = env.unwrapped.data
+        assert info["reward_vertical"] == pytest.approx(-0.1 * d.qvel[1]**2)
+        assert info["reward_torso_pitch"] == pytest.approx(-0.2 * d.qpos[2]**2)
+        assert info["reward_torso_angular_velocity"] == pytest.approx(-0.1 * d.qvel[2]**2)
+        assert info["reward_height"] == pytest.approx(-0.3 * (d.qpos[1]-1.2)**2)
+        assert info["reward_gait"] == pytest.approx(-0.4 * (1-info["gait_match"]))
+        assert total == pytest.approx(sum(v for k,v in info.items() if k.startswith("reward_")))
+    finally:
+        env.close()
+
+
+def test_disabled_walk_options_preserve_baseline_exactly():
+    original = GymnasiumVecEnvWrapper("Walker2d-v5", 2, seed=42, max_episode_steps=4)
+    explicit = GymnasiumVecEnvWrapper("Walker2d-v5", 2, seed=42, max_episode_steps=4,
+                                     walk=dict(tracking_reward_weight=0, gait_weight=0))
+    try:
+        for _ in range(8):
+            action = torch.full((2, 6), .4)
+            l, lr, ld, _ = original.step(action)
+            r, rr, rd, _ = explicit.step(action)
+            torch.testing.assert_close(l["policy"], r["policy"], atol=0, rtol=0)
+            torch.testing.assert_close(lr, rr, atol=0, rtol=0)
+            assert torch.equal(ld, rd)
+    finally:
+        original.close()
+        explicit.close()
+
+
+
+def test_observations_can_stay_constant_during_ablation():
+    env = GymnasiumVecEnvWrapper("Walker2d-v5", 1, seed=42, walk=dict(
+        tracking_reward_weight=2, observe_previous_action=True, observe_gait_phase=True,
+    ))
+    try:
+        assert env.get_observations()["policy"].shape == (1, 26)
+        obs, _, _, extras = env.step(torch.ones(1, 6) * 0.5)
+        assert "Motion/gait_match" in extras["log"]
+        assert "gait" not in extras["reward_components"]
+        assert "action_rate" not in extras["reward_components"]
+        torch.testing.assert_close(obs["policy"][:, 18:24], torch.full((1, 6), 0.5))
+    finally:
+        env.close()

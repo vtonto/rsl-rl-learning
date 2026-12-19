@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import random
 from pathlib import Path
 
@@ -56,5 +57,15 @@ def validate_config(cfg: dict) -> None:
     }.items():
         if not isinstance(value, int) or value < 1:
             raise ValueError(f"{label} must be a positive integer.")
+    for key in ("learning_rate", "desired_kl", "entropy_coef"):
+        value = algorithm.get(key)
+        if key == "desired_kl" and value is None:
+            continue
+        if (not isinstance(value, (int, float)) or isinstance(value, bool)
+                or not math.isfinite(value) or value < 0
+                or (key != "entropy_coef" and value == 0)):
+            raise ValueError(f"Invalid PPO {key}: {value}")
+    if algorithm.get("schedule") not in ("fixed", "adaptive"):
+        raise ValueError("schedule must be fixed or adaptive.")
     if algorithm["num_mini_batches"] > env["num_envs"] * runner["num_steps_per_env"]:
         raise ValueError("num_mini_batches exceeds the rollout batch size.")

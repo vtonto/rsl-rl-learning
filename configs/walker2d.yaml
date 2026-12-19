@@ -10,6 +10,22 @@ environment:
   ctrl_cost_weight: 0.001
   # Custom penalty: -weight * vertical_velocity**2; zero disables it.
   vertical_velocity_weight: 0.0
+  # Optional locomotion rewards: all disabled for the original baseline.
+  walk:
+    tracking_reward_weight: 0.0
+    tracking_sigma: 0.5
+    command_speed_range: [1.0, 1.0]
+    command_resample_steps: 0
+    action_rate_weight: 0.0
+    torso_pitch_weight: 0.0
+    torso_angular_velocity_weight: 0.0
+    height_weight: 0.0
+    target_height: 1.2
+    gait_weight: 0.0
+    gait_period: 0.6
+    stance_fraction: 0.6
+    observe_previous_action: false
+    observe_gait_phase: false
 
 training:
   iterations: 1000

@@ -140,3 +140,35 @@ def test_walker2d_reward_shaping_logging_and_play(tmp_path):
         assert all(value < 0 for value in terms[-1])
         assert [sum(row) for row in zip(*terms)] == pytest.approx(values(total), abs=1e-5)
     assert len(evaluate(checkpoint, cfg_path, episodes=2)) == 2
+
+
+def test_command_tracking_training_and_eval(tmp_path):
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+    cfg = task_config("walker2d")
+    cfg["environment"].update(num_envs=2, max_episode_steps=4, forward_reward_weight=0,
+                              ctrl_cost_weight=0.05, vertical_velocity_weight=0.1)
+    cfg["environment"]["walk"].update(
+        tracking_reward_weight=1, command_speed_range=[0.5, 1.5], command_resample_steps=2,
+        action_rate_weight=0.05, torso_pitch_weight=0.2, torso_angular_velocity_weight=0.01,
+        height_weight=0.1, gait_weight=0.3,
+    )
+    cfg["training"]["iterations"] = 2
+    cfg["runner"]["num_steps_per_env"] = 8
+    cfg["runner"]["algorithm"].update(num_learning_epochs=1, num_mini_batches=2, schedule="fixed")
+    path = tmp_path / "tracking"
+    checkpoint = train(cfg, path)
+    events = EventAccumulator(str(path)).Reload()
+    tags = events.Tags()["scalars"]
+    for total, prefix in [("Reward/total", "Reward"), ("Training/mean_reward", "EpisodeReward")]:
+        keys = [k for k in tags if k.startswith(prefix + "/") and k != total]
+        terms = [[p.value for p in events.Scalars(k)] for k in keys]
+        assert [sum(row) for row in zip(*terms)] == pytest.approx(
+            [p.value for p in events.Scalars(total)], abs=1e-5
+        )
+    assert all(math.isfinite(p.value) and p.value >= -1e-6 for p in events.Scalars("Optimizer/kl_final"))
+    results = evaluate(checkpoint, path / "config.yaml", episodes=2, target_speed=1.25)
+    for r in results:
+        assert r["Motion/command_speed"] == pytest.approx(1.25)
+        assert r["Motion/abs_speed_error"] >= 0
+        assert 0 <= r["Motion/gait_match"] <= 1
