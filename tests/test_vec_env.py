@@ -98,3 +98,46 @@ def test_real_task_shapes(env_id, obs_dim, action_dim):
         assert torch.isfinite(rewards).all()
     finally:
         wrapper.close()
+
+
+def test_walker2d_metrics_on_autoreset():
+    from envs.walker2d_metrics import Walker2dContactInfo
+
+    wrapper = GymnasiumVecEnvWrapper("Walker2d-v5", 2, seed=17, max_episode_steps=1)
+    single = Walker2dContactInfo(gym.make("Walker2d-v5", max_episode_steps=1))
+    try:
+        single.reset(seed=17)
+        actions = torch.tensor([[2., -2., 0., 0., 0., 0.], [0., 0., 0., 0., 0., 0.]])
+        _, expected_reward, _, _, info = single.step(np.clip(actions[0].numpy(), -1, 1))
+        _, rewards, dones, extras = wrapper.step(actions)
+        assert dones.all()
+        assert extras["truncated"].all()
+        parts = extras["reward_components"]
+        torch.testing.assert_close(sum(parts.values()), rewards)
+        assert rewards[0].item() == pytest.approx(expected_reward)
+        assert parts["ctrl"].tolist() == pytest.approx([-0.002, 0])
+        log = extras["log"]
+        assert log["Action/saturation_fraction"].tolist() == pytest.approx([2/6, 0])
+        assert log["Action/mean_abs_applied_action"].tolist() == pytest.approx([2/6, 0])
+        assert log["Motion/no_foot_contact_fraction"][0].item() == info["no_foot_contact"]
+        assert log["Motion/abs_vertical_velocity"][0].item() == pytest.approx(info["abs_vertical_velocity"])
+        assert log["Motion/forward_velocity"][0].item() == pytest.approx(info["x_velocity"])
+        torch.testing.assert_close(log["Reward/total"], rewards)
+    finally:
+        wrapper.close()
+        single.close()
+
+
+def test_step_info_selects_terminal_and_live_metrics():
+    from envs.walker2d_metrics import step_info
+
+    done = np.array([False, True, False])
+    infos = {
+        "metric": np.array([1., 99., 3.]),
+        "_metric": np.ones(3, dtype=bool),
+        "final_info": {
+            "metric": np.array([0., 2., 0.]),
+            "_metric": done,
+        },
+    }
+    np.testing.assert_array_equal(step_info(infos, "metric", done), [1., 2., 3.])

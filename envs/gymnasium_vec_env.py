@@ -11,6 +11,8 @@ from gymnasium.vector import AutoresetMode, SyncVectorEnv
 from rsl_rl.env import VecEnv
 from tensordict import TensorDict
 
+from .walker2d_metrics import Walker2dContactInfo, walker2d_metrics
+
 
 class GymnasiumVecEnvWrapper(VecEnv):
     """CPU vector environment with independent, same-step episode resets."""
@@ -35,10 +37,16 @@ class GymnasiumVecEnvWrapper(VecEnv):
         if render_mode is not None:
             kwargs["render_mode"] = render_mode
 
+        self._walker2d_metrics = env_id == "Walker2d-v5"
+
+        def make_env():
+            env = gym.make(env_id, **kwargs)
+            return Walker2dContactInfo(env) if self._walker2d_metrics else env
+
         # SyncVectorEnv manages N independent environments behind one API.
         # SAME_STEP resets a finished environment before returning its new obs.
         self.env = SyncVectorEnv(
-            [lambda: gym.make(env_id, **kwargs) for _ in range(num_envs)],
+            [make_env for _ in range(num_envs)],
             copy=True,
             autoreset_mode=AutoresetMode.SAME_STEP,
         )
@@ -113,6 +121,12 @@ class GymnasiumVecEnvWrapper(VecEnv):
             "terminated": torch.tensor(terminated),
             "truncated": torch.tensor(truncated),
         }
+        if self._walker2d_metrics:
+            components, log = walker2d_metrics(
+                infos, done, rewards, applied_actions, space
+            )
+            extras["reward_components"] = components
+            extras["log"] = log
         if done.any():
             # Gymnasium returns the reset observation on a done step. Preserve
             # the true final observation separately for inspection/debugging.

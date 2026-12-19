@@ -17,7 +17,7 @@ runner:
     actor: [policy]
     critic: [policy]
   actor:
-    class_name: MLPModel
+    class_name: diagnostics.ObservedMLPModel
     hidden_dims: [128, 128]
     activation: elu
     obs_normalization: true
@@ -32,7 +32,7 @@ runner:
     activation: elu
     obs_normalization: true
   algorithm:
-    class_name: PPO
+    class_name: diagnostics.ObservedPPO
     num_learning_epochs: 5
     num_mini_batches: 4
     clip_param: 0.2

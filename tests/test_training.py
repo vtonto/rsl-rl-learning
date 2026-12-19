@@ -53,3 +53,63 @@ def test_resume(tmp_path):
     saved = torch.load(resumed, weights_only=False, map_location="cpu")
     assert saved["iter"] == 1
     assert saved["actor_state_dict"]["obs_normalizer.count"].item() == 32
+
+
+@pytest.mark.parametrize("schedule", ["adaptive", "fixed"])
+def test_walker2d_diagnostics(tmp_path, schedule):
+    import copy
+
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+    cfg = task_config("walker2d")
+    cfg["environment"].update(num_envs=2, max_episode_steps=4)
+    cfg["training"]["iterations"] = 2
+    cfg["runner"]["num_steps_per_env"] = 8
+    cfg["runner"]["algorithm"].update(
+        num_learning_epochs=2, num_mini_batches=2, schedule=schedule
+    )
+    observed_dir = tmp_path / "observed"
+    observed = train(cfg, observed_dir)
+    events = EventAccumulator(str(observed_dir)).Reload()
+    tags = events.Tags()["scalars"]
+
+    def values(tag):
+        return [item.value for item in events.Scalars(tag)]
+
+    for prefix, components, total in [
+        ("Reward", ["forward", "survive", "ctrl"], "Reward/total"),
+        ("EpisodeReward", ["forward", "survive", "ctrl"], "Training/mean_reward"),
+    ]:
+        sums = [sum(items) for items in zip(*(values(f"{prefix}/{key}") for key in components))]
+        assert len(sums) == 2
+        assert sums == pytest.approx(values(total), abs=1e-5)
+
+    for tag in ["Action/saturation_fraction", "Motion/no_foot_contact_fraction",
+                "Action/mean_abs_applied_action"]:
+        assert len(values(tag)) == 2
+        assert all(0 <= value <= 1 for value in values(tag))
+    assert all(math.isfinite(value) for value in values("Motion/forward_velocity"))
+    assert all(value >= 0 for value in values("Motion/abs_vertical_velocity"))
+
+    if schedule == "adaptive":
+        means = values("Optimizer/kl_mean")
+        maxima = values("Optimizer/kl_max_minibatch")
+        assert len(means) == len(maxima) == 2
+        assert all(math.isfinite(mean) and -1e-6 <= mean <= maximum + 1e-6
+                   for mean, maximum in zip(means, maxima))
+    else:
+        assert "Optimizer/kl_mean" not in tags
+        assert "Optimizer/kl_max_minibatch" not in tags
+
+    # Instrumentation does not change model weights, normalization, or training
+    # with the same initial seed, task and PPO hyperparameters.
+    original_cfg = copy.deepcopy(cfg)
+    original_cfg["runner"]["actor"]["class_name"] = "MLPModel"
+    original_cfg["runner"]["algorithm"]["class_name"] = "PPO"
+    original = train(original_cfg, tmp_path / "original")
+    left = torch.load(observed, weights_only=False, map_location="cpu")
+    right = torch.load(original, weights_only=False, map_location="cpu")
+    for group in ("actor_state_dict", "critic_state_dict"):
+        assert left[group].keys() == right[group].keys()
+        for key in left[group]:
+            torch.testing.assert_close(left[group][key], right[group][key], atol=0, rtol=0)
